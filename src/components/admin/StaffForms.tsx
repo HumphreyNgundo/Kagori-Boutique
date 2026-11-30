@@ -84,7 +84,8 @@ export function AddStaffForm({ roles }: { roles: RoleOption[] }) {
         </div>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
-        <RoleSelect roles={roles} id="new-role" />
+        {/* Least privilege by default — an owner is a deliberate choice. */}
+        <RoleSelect roles={roles} value="SALES" id="new-role" />
         <div>
           <label className="label" htmlFor="new-password">Starting password</label>
           <input
