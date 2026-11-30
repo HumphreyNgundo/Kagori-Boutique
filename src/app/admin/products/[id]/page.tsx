@@ -18,6 +18,7 @@ import { can } from "@/lib/auth/rbac";
 import { getProductForAdmin } from "@/lib/repo/admin";
 import { listCategories } from "@/lib/repo/catalog";
 import { mediaConfigured } from "@/lib/media";
+import { photoAxisOf } from "@/lib/options";
 import { ksh } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
@@ -50,6 +51,16 @@ export default async function AdminProductPage({
   // New options reuse the axis names already in use, so the catalogue stays consistent.
   const axes = [...new Set(live.flatMap((v) => Object.keys(v.options)))];
 
+  // Photos can be filed under the axis that changes how the unit looks.
+  const axisValues: Record<string, string[]> = {};
+  for (const variant of live) {
+    for (const [axis, value] of Object.entries(variant.options)) {
+      axisValues[axis] ??= [];
+      if (!axisValues[axis].includes(value)) axisValues[axis].push(value);
+    }
+  }
+  const colourAxis = photoAxisOf(axisValues);
+
   return (
     <>
       <Link href="/admin/products" className="btn btn-ghost btn-sm -ml-2 mb-2">
@@ -80,6 +91,9 @@ export default async function AdminProductPage({
                 productId={product.id}
                 slug={product.slug}
                 images={product.images}
+                imageOptions={product.imageOptions ?? {}}
+                colourAxis={colourAxis}
+                colourValues={colourAxis ? axisValues[colourAxis] : []}
                 storageReady={mediaConfigured()}
               />
             ) : (

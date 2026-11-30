@@ -1,6 +1,7 @@
 import { PageHeader, Panel, TableWrap, Td, Th } from "@/components/admin/ui";
+import { AddStaffForm, StaffRows, type RoleOption } from "@/components/admin/StaffForms";
 import { requirePermission } from "@/lib/auth/session";
-import { listStaff } from "@/lib/repo/admin";
+import { listStaff, STAFF_ROLES } from "@/lib/repo/admin";
 import { setStaffActiveAction } from "@/lib/actions/admin";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, ROLE_PERMISSIONS, type Permission } from "@/lib/auth/rbac";
 import type { Role } from "@/lib/types";
@@ -17,9 +18,19 @@ export default async function StaffPage() {
   // The permission matrix, rendered from the same constants the guards use.
   const allPermissions = [...new Set(ROLES.flatMap((r) => [...ROLE_PERMISSIONS[r]]))] as Permission[];
 
+  const roleOptions: RoleOption[] = STAFF_ROLES.map((role) => ({
+    value: role,
+    label: ROLE_LABELS[role],
+    description: ROLE_DESCRIPTIONS[role],
+  }));
+
   return (
     <>
       <PageHeader title="Staff & roles" subtitle="Who can do what, and who is currently allowed in." />
+
+      <Panel title="Add a staff member" className="mb-6">
+        <AddStaffForm roles={roleOptions} />
+      </Panel>
 
       <TableWrap>
         <thead className="bg-surface-2">
@@ -28,50 +39,23 @@ export default async function StaffPage() {
             <Th>Email</Th>
             <Th>Role</Th>
             <Th>Last signed in</Th>
-            <Th className="text-right">Access</Th>
+            <Th className="text-right">Edit &amp; access</Th>
           </tr>
         </thead>
-        <tbody>
-          {staff.map((user) => (
-            <tr key={user.id} className="border-t border-line">
-              <Td className="font-medium">
-                {user.name}
-                {user.id === me.id && <span className="ml-2 badge bg-[var(--brand-soft)] text-brand">you</span>}
-              </Td>
-              <Td className="text-muted">{user.email}</Td>
-              <Td>
-                <span className="badge bg-surface-2 text-muted">{ROLE_LABELS[user.role]}</span>
-              </Td>
-              <Td className="text-muted">
-                {user.lastLoginAt
-                  ? new Date(user.lastLoginAt).toLocaleString("en-KE", {
-                      day: "numeric",
-                      month: "short",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })
-                  : "Never"}
-              </Td>
-              <Td className="text-right">
-                {user.role === "OWNER" ? (
-                  <span className="text-xs text-subtle">Always on</span>
-                ) : (
-                  <form action={setStaffActiveAction} className="inline">
-                    <input type="hidden" name="userId" value={user.id} />
-                    <input type="hidden" name="active" value={(!user.active).toString()} />
-                    <button
-                      type="submit"
-                      className="btn btn-outline btn-sm"
-                      style={user.active ? undefined : { color: "var(--danger)", borderColor: "var(--danger)" }}
-                    >
-                      {user.active ? "Active" : "Suspended"}
-                    </button>
-                  </form>
-                )}
-              </Td>
-            </tr>
-          ))}
-        </tbody>
+        <StaffRows
+          staff={staff.map((user) => ({
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            active: user.active,
+            lastLoginAt: user.lastLoginAt,
+            isMe: user.id === me.id,
+          }))}
+          roles={roleOptions}
+          roleLabels={ROLE_LABELS}
+          setActiveAction={setStaffActiveAction}
+        />
       </TableWrap>
 
       <Panel title="Permission matrix" className="mt-6">

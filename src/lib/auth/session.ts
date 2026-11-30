@@ -91,12 +91,41 @@ export async function signOut(): Promise<void> {
   (await cookies()).delete(COOKIE);
 }
 
+/**
+ * Re-issues the cookie after someone edits their own name or email, so the
+ * console stops greeting them by the old one.
+ */
+export async function refreshSession(user: SessionUser): Promise<void> {
+  (await cookies()).set(COOKIE, seal(user), {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: MAX_AGE,
+  });
+}
+
+/**
+ * The cookie carries a role, and a cookie lasts a trading day — so a role
+ * change or a suspension would otherwise not bite until the person signed in
+ * again. Guards read the account itself instead. The store is cached for a
+ * few seconds, so this costs nothing per page.
+ */
+async function liveUser(session: SessionUser): Promise<SessionUser | null> {
+  const db = await read();
+  const row = db.users.find((u) => u.id === session.id);
+  if (!row || !row.active) return null;
+  return { id: row.id, name: row.name, email: row.email, role: row.role };
+}
+
 /* ------------------------------------------------------------------ */
 /* Guards — every admin page and mutation goes through these.          */
 /* ------------------------------------------------------------------ */
 
 export async function requireUser(): Promise<SessionUser> {
-  const user = await getSession();
+  const session = await getSession();
+  if (!session) redirect("/login");
+  const user = await liveUser(session);
   if (!user) redirect("/login");
   return user;
 }
@@ -109,8 +138,10 @@ export async function requirePermission(permission: Permission): Promise<Session
 
 /** Non-redirecting variant for server actions, which return errors instead. */
 export async function authorise(permission: Permission) {
-  const user = await getSession();
-  if (!user) return { ok: false as const, error: "Your session expired — sign in again." };
+  const session = await getSession();
+  if (!session) return { ok: false as const, error: "Your session expired — sign in again." };
+  const user = await liveUser(session);
+  if (!user) return { ok: false as const, error: "That account is no longer active." };
   if (!can(user.role, permission)) return { ok: false as const, error: "You don't have access to that." };
   return { ok: true as const, user };
 }

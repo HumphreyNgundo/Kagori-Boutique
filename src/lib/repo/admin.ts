@@ -4,7 +4,8 @@ import { randomId } from "@/lib/ids";
 import { availableOf } from "@/lib/repo/catalog";
 import { photosFor } from "@/lib/seed/photos";
 import { OPEN_STATUSES } from "@/lib/order-status";
-import type { AuditLog, Database, ProductFamily, StoreSettings, User } from "@/lib/types";
+import { hashPassword, verifyPassword } from "@/lib/auth/password";
+import type { AuditLog, Database, ProductFamily, Role, StoreSettings, User } from "@/lib/types";
 
 function logAudit(db: Database, entry: Omit<AuditLog, "id" | "createdAt">) {
   db.audit.unshift({ ...entry, id: randomId("aud"), createdAt: new Date().toISOString() });
@@ -242,6 +243,189 @@ export async function setStaffActive(userId: string, active: boolean, actor: Pic
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* Staff accounts                                                      */
+/* ------------------------------------------------------------------ */
+
+/** Roles a person can be given. CUSTOMER is not a back-office account. */
+export const STAFF_ROLES: Role[] = ["OWNER", "MANAGER", "SALES", "FULFILMENT", "RIDER"];
+
+export interface StaffInput {
+  name: string;
+  email: string;
+  role: Role;
+}
+
+function normaliseEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function checkEmail(db: Database, email: string, exceptUserId?: string): string | null {
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return "That doesn't look like an email address.";
+  const taken = db.users.some((u) => u.email.toLowerCase() === email && u.id !== exceptUserId);
+  return taken ? "Someone already signs in with that email." : null;
+}
+
+function checkPassword(password: string): string | null {
+  if (password.length < 8) return "Use at least 8 characters for the password.";
+  if (password.length > 200) return "That password is too long.";
+  return null;
+}
+
+/** The shop must keep someone who can let people back in. */
+function lastActiveOwner(db: Database, userId: string): boolean {
+  const owners = db.users.filter((u) => u.role === "OWNER" && u.active);
+  return owners.length <= 1 && owners.some((u) => u.id === userId);
+}
+
+export async function createStaff(
+  input: StaffInput & { password: string },
+  actor: Pick<User, "id" | "name">,
+) {
+  return write((db) => {
+    const name = input.name.trim();
+    const email = normaliseEmail(input.email);
+    if (name.length < 2) return { ok: false as const, error: "Give them a name." };
+    const emailError = checkEmail(db, email);
+    if (emailError) return { ok: false as const, error: emailError };
+    const passwordError = checkPassword(input.password);
+    if (passwordError) return { ok: false as const, error: passwordError };
+    if (!STAFF_ROLES.includes(input.role)) return { ok: false as const, error: "Pick a role." };
+
+    const user: User = {
+      id: randomId("usr"),
+      email,
+      name,
+      phone: null,
+      role: input.role,
+      passwordHash: hashPassword(input.password),
+      active: true,
+      createdAt: new Date().toISOString(),
+      lastLoginAt: null,
+    };
+    db.users.push(user);
+
+    logAudit(db, {
+      actorId: actor.id,
+      actorName: actor.name,
+      action: "staff.created",
+      entity: "user",
+      entityId: email,
+      meta: { role: input.role },
+    });
+    return { ok: true as const, userId: user.id };
+  });
+}
+
+export async function updateStaff(userId: string, input: StaffInput, actor: Pick<User, "id" | "name">) {
+  return write((db) => {
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) return { ok: false as const, error: "That account no longer exists." };
+
+    const name = input.name.trim();
+    const email = normaliseEmail(input.email);
+    if (name.length < 2) return { ok: false as const, error: "Give them a name." };
+    const emailError = checkEmail(db, email, userId);
+    if (emailError) return { ok: false as const, error: emailError };
+    if (!STAFF_ROLES.includes(input.role)) return { ok: false as const, error: "Pick a role." };
+
+    // Changing your own role is how an owner locks themselves out.
+    if (user.id === actor.id && input.role !== user.role) {
+      return { ok: false as const, error: "You can't change your own role — ask another owner." };
+    }
+    if (input.role !== "OWNER" && lastActiveOwner(db, userId)) {
+      return { ok: false as const, error: "This is the only owner left — make someone else an owner first." };
+    }
+
+    const was = { email: user.email, role: user.role };
+    user.name = name;
+    user.email = email;
+    user.role = input.role;
+
+    logAudit(db, {
+      actorId: actor.id,
+      actorName: actor.name,
+      action: "staff.updated",
+      entity: "user",
+      entityId: email,
+      meta: { from: was.email, role: `${was.role}->${input.role}` },
+    });
+    return { ok: true as const };
+  });
+}
+
+/** An owner setting someone else's password — no current password needed. */
+export async function setStaffPassword(userId: string, password: string, actor: Pick<User, "id" | "name">) {
+  return write((db) => {
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) return { ok: false as const, error: "That account no longer exists." };
+    const passwordError = checkPassword(password);
+    if (passwordError) return { ok: false as const, error: passwordError };
+
+    user.passwordHash = hashPassword(password);
+    logAudit(db, {
+      actorId: actor.id,
+      actorName: actor.name,
+      action: "staff.password_reset",
+      entity: "user",
+      entityId: user.email,
+      meta: { self: user.id === actor.id ? 1 : 0 },
+    });
+    return { ok: true as const };
+  });
+}
+
+/** Your own name and email. Role stays where it is. */
+export async function updateOwnProfile(userId: string, input: { name: string; email: string }) {
+  return write((db) => {
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) return { ok: false as const, error: "That account no longer exists." };
+
+    const name = input.name.trim();
+    const email = normaliseEmail(input.email);
+    if (name.length < 2) return { ok: false as const, error: "Give your name." };
+    const emailError = checkEmail(db, email, userId);
+    if (emailError) return { ok: false as const, error: emailError };
+
+    user.name = name;
+    user.email = email;
+    logAudit(db, {
+      actorId: user.id,
+      actorName: name,
+      action: "account.updated",
+      entity: "user",
+      entityId: email,
+      meta: {},
+    });
+    return { ok: true as const, user: { id: user.id, name: user.name, email: user.email, role: user.role } };
+  });
+}
+
+/** Your own password, which needs the current one. */
+export async function changeOwnPassword(userId: string, current: string, next: string) {
+  return write((db) => {
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) return { ok: false as const, error: "That account no longer exists." };
+    if (!verifyPassword(current, user.passwordHash)) {
+      return { ok: false as const, error: "That isn't your current password." };
+    }
+    const passwordError = checkPassword(next);
+    if (passwordError) return { ok: false as const, error: passwordError };
+    if (current === next) return { ok: false as const, error: "That is already your password." };
+
+    user.passwordHash = hashPassword(next);
+    logAudit(db, {
+      actorId: user.id,
+      actorName: user.name,
+      action: "account.password_changed",
+      entity: "user",
+      entityId: user.email,
+      meta: {},
+    });
+    return { ok: true as const };
+  });
+}
+
 export async function listCustomers() {
   const db = await read();
   return db.customers
@@ -319,19 +503,70 @@ export async function saveSettings(patch: Partial<StoreSettings>, actor: Pick<Us
 /* ------------------------------------------------------------- Media */
 
 /** Appends an uploaded image URL to a product; first upload becomes the hero. */
-export async function attachProductImage(productId: string, url: string, actor: Pick<User, "id" | "name">) {
+/**
+ * Records photos the browser has already uploaded. They arrive together
+ * rather than one call per file, so five photos are one write rather than
+ * five read-modify-write rounds against the same document.
+ */
+export async function attachProductImages(
+  productId: string,
+  urls: string[],
+  option: string | null,
+  actor: Pick<User, "id" | "name">,
+) {
   return write((db) => {
     const product = db.products.find((p) => p.id === productId);
     if (!product) return { ok: false as const, error: "Product not found." };
-    product.images = [...product.images, url];
+
+    const fresh = urls.filter((url) => url && !product.images.includes(url));
+    if (!fresh.length) return { ok: false as const, error: "Those photos are already on this product." };
+
+    product.images = [...product.images, ...fresh];
+    if (option) {
+      const tags = { ...(product.imageOptions ?? {}) };
+      for (const url of fresh) tags[url] = option;
+      product.imageOptions = tags;
+    }
+
     db.audit.unshift({
       id: randomId("aud"),
       actorId: actor.id,
       actorName: actor.name,
-      action: "product.image_added",
+      action: "product.images_added",
       entity: "product",
       entityId: product.slug,
-      meta: { images: product.images.length },
+      meta: { added: fresh.length, images: product.images.length, option },
+      createdAt: new Date().toISOString(),
+    });
+    return { ok: true as const, added: fresh.length };
+  });
+}
+
+/** Says which colour a photo shows — or clears it, so it shows for all. */
+export async function setImageOption(
+  productId: string,
+  url: string,
+  option: string | null,
+  actor: Pick<User, "id" | "name">,
+) {
+  return write((db) => {
+    const product = db.products.find((p) => p.id === productId);
+    if (!product) return { ok: false as const, error: "Product not found." };
+    if (!product.images.includes(url)) return { ok: false as const, error: "That photo is not on this product." };
+
+    const tags = { ...(product.imageOptions ?? {}) };
+    if (option) tags[url] = option;
+    else delete tags[url];
+    product.imageOptions = tags;
+
+    db.audit.unshift({
+      id: randomId("aud"),
+      actorId: actor.id,
+      actorName: actor.name,
+      action: "product.image_tagged",
+      entity: "product",
+      entityId: product.slug,
+      meta: { option },
       createdAt: new Date().toISOString(),
     });
     return { ok: true as const };
@@ -343,6 +578,11 @@ export async function removeProductImage(productId: string, url: string, actor: 
     const product = db.products.find((p) => p.id === productId);
     if (!product) return { ok: false as const, error: "Product not found." };
     product.images = product.images.filter((i) => i !== url);
+    if (product.imageOptions?.[url]) {
+      const tags = { ...product.imageOptions };
+      delete tags[url];
+      product.imageOptions = tags;
+    }
     db.audit.unshift({
       id: randomId("aud"),
       actorId: actor.id,

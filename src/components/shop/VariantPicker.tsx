@@ -1,9 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { Check, Loader2, Minus, Plus, ShoppingBag } from "lucide-react";
+import { useProductSelection } from "@/components/shop/ProductSelection";
 import { addToCart } from "@/lib/actions/cart";
+import { photoAxisOf } from "@/lib/options";
 import { ksh } from "@/lib/money";
 
 export interface PickerVariant {
@@ -37,6 +39,42 @@ export function VariantPicker({
     return firstAvailable ? { ...firstAvailable.options } : {};
   });
   const [quantity, setQuantity] = useState(1);
+
+  // The axis the photos are filed under, kept in step with the gallery.
+  const shared = useProductSelection();
+  const photoAxis = photoAxisOf(axes);
+  const sharedOption = shared?.option ?? null;
+
+  /**
+   * Moving one axis can strand the others: a shopper who picks honey blonde
+   * while 16" is selected lands on a unit we have never made. So the rest of
+   * the selection follows to the nearest combination we actually hold.
+   */
+  const choose = useCallback(
+    (axis: string, value: string) => {
+      setSelection((prev) => {
+        const next = { ...prev, [axis]: value };
+        const names = Object.keys(axes);
+        const exact = variants.find(
+          (v) => names.every((a) => v.options[a] === next[a]) && v.available > 0,
+        );
+        if (exact) return next;
+        const nearest =
+          variants.find((v) => v.options[axis] === value && v.available > 0) ??
+          variants.find((v) => v.options[axis] === value);
+        return nearest ? { ...nearest.options } : next;
+      });
+      setQuantity(1);
+    },
+    [axes, variants],
+  );
+
+  // The gallery was paged onto another colour — follow it.
+  const shownOption = photoAxis ? selection[photoAxis] : null;
+  useEffect(() => {
+    if (!photoAxis || !sharedOption || shownOption === sharedOption) return;
+    choose(photoAxis, sharedOption);
+  }, [photoAxis, sharedOption, shownOption, choose]);
 
   const current = useMemo(
     () => variants.find((v) => axisNames.every((axis) => v.options[axis] === selection[axis])) ?? null,
@@ -86,8 +124,8 @@ export function VariantPicker({
                   key={value}
                   type="button"
                   onClick={() => {
-                    setSelection((prev) => ({ ...prev, [axis]: value }));
-                    setQuantity(1);
+                    choose(axis, value);
+                    if (axis === photoAxis) shared?.setOption(value);
                   }}
                   className="chip"
                   data-active={selected}

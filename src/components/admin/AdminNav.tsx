@@ -18,6 +18,7 @@ import {
   Settings,
   ShoppingCart,
   Truck,
+  UserCog,
   Users,
   UsersRound,
 } from "lucide-react";
@@ -32,6 +33,7 @@ const ICONS: Record<string, typeof Boxes> = {
   staff: UsersRound,
   audit: ScrollText,
   settings: Settings,
+  account: UserCog,
 };
 
 export function AdminNav({ items }: { items: NavItem[] }) {

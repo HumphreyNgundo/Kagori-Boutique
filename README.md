@@ -37,8 +37,8 @@ afterwards without phoning anyone.**
 | Catalogue management | Add products, add or retire sizes/colours, edit details and prices, delete or archive | `src/app/admin/products` |
 | Inventory | Reserve-on-order, commit-on-payment, release-on-cancel, append-only stock ledger | `src/lib/repo/admin.ts` |
 | Fulfilment | Packing queue, rider assignment, rider run sheet | `src/app/admin/orders`, `src/app/admin/deliveries` |
-| Media | Photo URLs on the product record, staff upload to Vercel Blob, hero selection, generated fallback art; brand assets in `public/brand` | `src/lib/media.ts` |
-| Identity & RBAC | 6 roles, 18 permissions, signed session cookie, server-side guards | `src/lib/auth` |
+| Media | Photo URLs on the product record, browser-direct upload to Vercel Blob (no 1MB Server Action ceiling), photos filed by colour, hero selection, generated fallback art; brand assets in `public/brand` | `src/lib/media.ts` |
+| Identity & RBAC | 6 roles, 18 permissions, signed session cookie, guards that read the live account so a role change bites at once; staff added and edited, passwords set and changed, in the console | `src/lib/auth`, `src/app/admin/staff` |
 | Analytics | 30-day revenue, AOV, top sellers, low stock, pipeline counts | `src/lib/repo/admin.ts` |
 | Audit | Append-only log of every state change, with actor | `src/app/admin/audit` |
 
@@ -79,6 +79,17 @@ basket and check out.
 As owner or manager: **Products → Add a product** creates it with its first size and
 opening stock, then the product page is where you upload photos, add the remaining
 sizes or colours, reprice, receive stock (`+5`) or write off damage (`-2`).
+
+Photos upload from the browser straight to the blob store, so you can send up a
+whole set at once and each one may be up to 10MB. Where a product has a colour
+(or shade, or texture), each photo can be filed under the one it shows: the
+shopper then pages through the gallery colour by colour, and picking a colour
+moves the photos — and the photos move the picker — to a combination that is
+actually in stock.
+
+Everyone with a login can change their own name, email and password under **Your
+account**. An owner adds staff, edits anyone's name, email or role, and sets a
+new password for someone who is locked out, under **Staff & roles**.
 
 Removing is deliberately two-speed, because deleting a product that has been sold
 would corrupt past orders:

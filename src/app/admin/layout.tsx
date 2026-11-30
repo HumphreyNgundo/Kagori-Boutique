@@ -23,11 +23,17 @@ const NAV: (NavItem & { permission: Permission })[] = [
   { href: "/admin/settings", label: "Settings", icon: "settings", permission: "settings:manage" },
 ];
 
+/** Everyone with a login has an account page, whatever their role. */
+const ACCOUNT: NavItem = { href: "/admin/account", label: "Your account", icon: "account" };
+
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const items = NAV.filter((item) => can(user.role, item.permission)).map(
-    ({ href, label, icon }) => ({ href, label, icon }),
-  );
+  const items = [
+    ...NAV.filter((item) => can(user.role, item.permission)).map(
+      ({ href, label, icon }) => ({ href, label, icon }),
+    ),
+    ACCOUNT,
+  ];
 
   return (
     <div className="min-h-dvh bg-surface">

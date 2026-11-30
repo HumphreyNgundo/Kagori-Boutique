@@ -53,6 +53,12 @@ export interface Product {
   tags: string[];
   /** Object-store or /public URLs. Empty -> generated studio art. */
   images: string[];
+  /**
+   * Which colour (or other option value) each photo shows, keyed by its URL.
+   * A photo with no entry belongs to the product as a whole and is shown
+   * whichever option the shopper has picked.
+   */
+  imageOptions?: Record<string, string>;
   featured: boolean;
   active: boolean;
   createdAt: string;

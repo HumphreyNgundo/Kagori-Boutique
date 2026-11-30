@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { authorise } from "@/lib/auth/session";
+import { authorise, getSession, refreshSession } from "@/lib/auth/session";
 import {
   addVariant,
   adjustStock,
@@ -12,18 +12,23 @@ import {
   backfillProductPhotos,
   restoreVariant,
   updateProductDetails,
-  attachProductImage,
+  attachProductImages,
+  setImageOption,
   removeProductImage,
   saveSettings,
   setHeroImage,
   setProductPrice,
   setStaffActive,
+  createStaff,
+  updateStaff,
+  setStaffPassword,
+  updateOwnProfile,
+  changeOwnPassword,
   toggleProduct,
 } from "@/lib/repo/admin";
 import { assignRider, confirmPayment, transitionOrder } from "@/lib/repo/orders";
-import { uploadProductImage } from "@/lib/media";
 import { resetStore } from "@/lib/db";
-import type { OrderStatus } from "@/lib/types";
+import type { OrderStatus, Role } from "@/lib/types";
 import type { ActionState } from "@/lib/actions/state";
 
 
@@ -126,26 +131,40 @@ export async function setPriceAction(_prev: ActionState, formData: FormData): Pr
 
 /* -------------------------------------------------------------- media */
 
-export async function uploadImageAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+export async function attachImagesAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const auth = await authorise("product:edit");
   if (!auth.ok) return { error: auth.error, ok: null };
 
   const productId = String(formData.get("productId") ?? "");
-  const slug = String(formData.get("slug") ?? "product");
-  const files = formData.getAll("images").filter((f): f is File => f instanceof File && f.size > 0);
-  if (!files.length) return { error: "Choose at least one image.", ok: null };
+  // The browser uploaded the files itself and sends back only the URLs, so
+  // this request is a few hundred bytes however many photos went up.
+  const urls = formData
+    .getAll("urls")
+    .map((value) => String(value).trim())
+    .filter((url) => /^https:\/\/[^\s]+$/.test(url));
+  if (!urls.length) return { error: "No photos came through — try again.", ok: null };
 
-  let uploaded = 0;
-  for (const file of files) {
-    const result = await uploadProductImage(slug, file);
-    if (!result.ok) return { error: result.error, ok: uploaded ? `${uploaded} uploaded before this failed.` : null };
-    await attachProductImage(productId, result.url, auth.user);
-    uploaded++;
-  }
+  const option = String(formData.get("option") ?? "").trim() || null;
+  const result = await attachProductImages(productId, urls, option, auth.user);
+  if (!result.ok) return { error: result.error, ok: null };
 
   revalidatePath("/admin", "layout");
   revalidatePath("/", "layout");
-  return { error: null, ok: `${uploaded} image${uploaded === 1 ? "" : "s"} uploaded.` };
+  const count = result.added;
+  return { error: null, ok: `${count} photo${count === 1 ? "" : "s"} added.` };
+}
+
+export async function setImageOptionAction(formData: FormData) {
+  const auth = await authorise("product:edit");
+  if (!auth.ok) return;
+  await setImageOption(
+    String(formData.get("productId") ?? ""),
+    String(formData.get("url") ?? ""),
+    String(formData.get("option") ?? "").trim() || null,
+    auth.user,
+  );
+  revalidatePath("/admin", "layout");
+  revalidatePath("/", "layout");
 }
 
 export async function removeImageAction(formData: FormData) {
@@ -175,6 +194,101 @@ export async function setStaffActiveAction(formData: FormData) {
     auth.user,
   );
   revalidatePath("/admin/staff");
+}
+
+export async function createStaffAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const auth = await authorise("staff:manage");
+  if (!auth.ok) return { error: auth.error, ok: null };
+
+  const result = await createStaff(
+    {
+      name: String(formData.get("name") ?? ""),
+      email: String(formData.get("email") ?? ""),
+      role: String(formData.get("role") ?? "SALES") as Role,
+      password: String(formData.get("password") ?? ""),
+    },
+    auth.user,
+  );
+  if (!result.ok) return { error: result.error, ok: null };
+
+  revalidatePath("/admin/staff");
+  return { error: null, ok: "Staff member added — they can sign in now." };
+}
+
+export async function updateStaffAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const auth = await authorise("staff:manage");
+  if (!auth.ok) return { error: auth.error, ok: null };
+
+  const userId = String(formData.get("userId") ?? "");
+  const result = await updateStaff(
+    userId,
+    {
+      name: String(formData.get("name") ?? ""),
+      email: String(formData.get("email") ?? ""),
+      role: String(formData.get("role") ?? "SALES") as Role,
+    },
+    auth.user,
+  );
+  if (!result.ok) return { error: result.error, ok: null };
+
+  // Editing your own row changes the name and email the console greets you by.
+  if (userId === auth.user.id) {
+    await refreshSession({
+      ...auth.user,
+      name: String(formData.get("name") ?? "").trim(),
+      email: String(formData.get("email") ?? "").trim().toLowerCase(),
+    });
+  }
+
+  revalidatePath("/admin", "layout");
+  return { error: null, ok: "Saved." };
+}
+
+export async function setStaffPasswordAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const auth = await authorise("staff:manage");
+  if (!auth.ok) return { error: auth.error, ok: null };
+
+  const result = await setStaffPassword(
+    String(formData.get("userId") ?? ""),
+    String(formData.get("password") ?? ""),
+    auth.user,
+  );
+  if (!result.ok) return { error: result.error, ok: null };
+
+  revalidatePath("/admin/staff");
+  return { error: null, ok: "New password set — tell them what it is." };
+}
+
+/* ------------------------------------------------------- your account */
+
+export async function updateOwnProfileAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const user = await getSession();
+  if (!user) return { error: "Your session expired — sign in again.", ok: null };
+
+  const result = await updateOwnProfile(user.id, {
+    name: String(formData.get("name") ?? ""),
+    email: String(formData.get("email") ?? ""),
+  });
+  if (!result.ok) return { error: result.error, ok: null };
+
+  await refreshSession(result.user);
+  revalidatePath("/admin", "layout");
+  return { error: null, ok: "Your details are saved." };
+}
+
+export async function changeOwnPasswordAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const user = await getSession();
+  if (!user) return { error: "Your session expired — sign in again.", ok: null };
+
+  const next = String(formData.get("password") ?? "");
+  if (next !== String(formData.get("confirm") ?? "")) {
+    return { error: "The two new passwords don't match.", ok: null };
+  }
+
+  const result = await changeOwnPassword(user.id, String(formData.get("current") ?? ""), next);
+  if (!result.ok) return { error: result.error, ok: null };
+
+  return { error: null, ok: "Password changed." };
 }
 
 export async function saveSettingsAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
